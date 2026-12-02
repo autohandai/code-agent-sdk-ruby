@@ -164,6 +164,9 @@ module AutohandSDK
     }.freeze
 
     NOTIFICATION_EVENT_TYPES = {
+      "autohand.updateAvailable" => "update_available",
+      "autohand.skillAttachment" => "skill_attachment",
+      "autohand.hook.programStatus" => "hook_program_status",
       "autohand.agentStart" => "agent_start",
       "autohand.agentEnd" => "agent_end",
       "autohand.turnStart" => "turn_start",

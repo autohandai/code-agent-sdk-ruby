@@ -4,6 +4,7 @@ module AutohandSDK
   # Reject obsolete wrapper switches before launching a CLI process.
   module CliCompatibility
     UNSUPPORTED = %w[
+      --max-cost
       --agents-md
       --no-agents-md
       --agents-md-create
@@ -21,6 +22,7 @@ module AutohandSDK
     ].freeze
     SWITCHES = %w[
       --bare
+      --no-daemon
       --offline
       --yes
       --y

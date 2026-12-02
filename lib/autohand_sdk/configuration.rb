@@ -17,6 +17,8 @@ module AutohandSDK
       env_vars bare idle_logout fork display_language system_prompt_file append_system_prompt_file mcp_config
       agents plugin_dir features run_settings port auto_commit agents_md_enable agents_md_create
       agents_md_path agents_md_auto_update
+      no_daemon sync_settings search_engine max_requests max_duration_seconds
+      profile setting_overrides allowed_tools disallowed_tools
     ].freeze
 
     attr_accessor(*ATTRIBUTES)
@@ -132,6 +134,15 @@ module AutohandSDK
     def apply_current_cli_options(options)
       @port = options[:port]
       @bare = options[:bare]
+      @no_daemon = options[:no_daemon]
+      @sync_settings = options[:sync_settings]
+      @search_engine = options[:search_engine]
+      @max_requests = options[:max_requests]
+      @max_duration_seconds = options[:max_duration_seconds]
+      @profile = options[:profile]
+      @setting_overrides = Array(options[:setting_overrides])
+      @allowed_tools = Array(options[:allowed_tools])
+      @disallowed_tools = Array(options[:disallowed_tools])
       @idle_logout = options[:idle_logout]
       @fork = options[:fork]
       @display_language = options[:display_language]

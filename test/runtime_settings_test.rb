@@ -45,6 +45,22 @@ class RuntimeSettingsTest < Minitest::Test
     assert_raises(AutohandSDK::ConfigurationError) { AutohandSDK::RuntimeSettings.build(config) }
   end
 
+  def test_forwards_run_controls_as_separate_arguments
+    config = AutohandSDK::Configuration.new(
+      no_daemon: true, sync_settings: false, search_engine: "brave",
+      max_requests: 4, max_duration_seconds: 60, profile: "review",
+      setting_overrides: ["ui.theme=aurora"],
+      allowed_tools: ["read_file", "run_command(git:*)"], disallowed_tools: ["delete_path"]
+    )
+    expected = %w[
+      --mode rpc --no-daemon --sync-settings false --search-engine brave
+      --max-requests 4 --max-duration 60 --profile review --set ui.theme=aurora
+      --allowed-tools read_file --allowed-tools run_command(git:*) --disallowed-tools delete_path
+    ]
+
+    assert_equal expected, AutohandSDK::Transport.new(config).send(:build_args, include_binary: false)
+  end
+
   def test_translates_current_session_arguments
     cli, directory = FakeCLI.create
     [[{ session_id: "saved", persist_session: true }, ["--sdk-session-reference", "saved"]],

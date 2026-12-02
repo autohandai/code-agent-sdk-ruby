@@ -402,6 +402,15 @@ module AutohandSDK
     def append_current_runtime_options(args)
       append_flag(args, "--ephemeral", @config.ephemeral)
       append_flag(args, "--bare", @config.bare)
+      append_flag(args, "--no-daemon", @config.no_daemon)
+      append_value(args, "--sync-settings", @config.sync_settings.to_s) unless @config.sync_settings.nil?
+      append_value(args, "--search-engine", @config.search_engine)
+      append_value(args, "--max-requests", @config.max_requests)
+      append_value(args, "--max-duration", @config.max_duration_seconds)
+      append_value(args, "--profile", @config.profile)
+      @config.setting_overrides.each { |item| args.push("--set", item) }
+      @config.allowed_tools.each { |item| args.push("--allowed-tools", item) }
+      @config.disallowed_tools.each { |item| args.push("--disallowed-tools", item) }
       args << "--no-idle-logout" if @config.idle_logout == false
       append_flag(args, "--auto-commit", @config.auto_commit)
       append_flag(args, "--agents-md-create", @config.agents_md_create)
