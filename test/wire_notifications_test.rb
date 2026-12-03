@@ -4,8 +4,8 @@ require_relative "test_helper"
 
 class WireNotificationsTest < Minitest::Test
   def test_ephemeral_mode_is_explicit
-    refute_includes AutohandSDK::Transport.new.send(:build_args), "--ephemeral"
-    assert_includes AutohandSDK::Transport.new(ephemeral: true).send(:build_args), "--ephemeral"
+    refute_includes AutohandSDK::Transport.new.send(:build_args, include_binary: false), "--ephemeral"
+    assert_includes AutohandSDK::Transport.new(ephemeral: true).send(:build_args, include_binary: false), "--ephemeral"
   end
 
   def test_rejects_obsolete_options_before_launching
