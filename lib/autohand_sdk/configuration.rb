@@ -19,6 +19,12 @@ module AutohandSDK
     BEDROCK_AUTH_MODES = %w[aws-credentials bedrock-api-key].freeze
     CLIENT_CONTEXTS = %w[cli vscode browser chrome slack api restricted blueprint].freeze
     SEARCH_ENGINES = %w[autohand browser-profile exa google brave duckduckgo parallel].freeze
+    ENUM_VALIDATIONS = {
+      reasoning_effort: REASONING_EFFORTS, openai_auth_mode: OPENAI_AUTH_MODES,
+      xai_auth_mode: XAI_AUTH_MODES, bedrock_api_mode: BEDROCK_API_MODES,
+      bedrock_auth_mode: BEDROCK_AUTH_MODES, client_context: CLIENT_CONTEXTS,
+      search_engine: SEARCH_ENGINES
+    }.freeze
 
     AUTOHAND_ENV_VARS = %w[
       AUTOHAND_PROVIDER AUTOHAND_RUN_SETTINGS AUTOHAND_DEBUG AUTOHAND_HOME
@@ -293,8 +299,11 @@ module AutohandSDK
         raise ConfigurationError, "temperature must be between 0.0 and 2.0"
       end
 
-      if reasoning_effort && !REASONING_EFFORTS.include?(reasoning_effort)
-        raise ConfigurationError, "reasoning_effort must be one of: #{REASONING_EFFORTS.join(", ")}"
+      ENUM_VALIDATIONS.each do |attr, allowed|
+        value = public_send(attr)
+        next if value.nil? || allowed.include?(value)
+
+        raise ConfigurationError, "#{attr} must be one of: #{allowed.join(", ")}"
       end
 
       validate_provider!

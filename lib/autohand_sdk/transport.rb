@@ -78,8 +78,10 @@ module AutohandSDK
       :wait_thread,
       :stdout_thread,
       :stderr_thread,
+      :starting,
       :stopping,
       :startup_error,
+      :pending_termination_error,
       keyword_init: true
     )
 
@@ -110,6 +112,9 @@ module AutohandSDK
     end
 
     def start
+      deferred_error = nil
+      failed_generation = nil
+
       @lifecycle_mutex.synchronize do
         return self if running?
 
@@ -122,17 +127,19 @@ module AutohandSDK
         generation.stderr_thread = Thread.new { read_stderr(generation) }
         Thread.pass
 
-        unless generation_running?(generation)
-          code = generation.wait_thread.value&.exitstatus
-          error = generation.startup_error || TransportError.new(
-            "CLI process exited during startup with code #{code}#{format_stderr_tail}"
-          )
-          shutdown_generation(generation, error: error)
+        deferred_error, alive = finish_generation_startup(generation)
+        unless alive
+          error = resolve_startup_exit_error(generation, deferred_error)
+          claimed = shutdown_generation(generation, error: error)
+          failed_generation = generation if deferred_error && claimed
+          deferred_error = error if failed_generation
           raise error
         end
       end
 
       self
+    ensure
+      notify_termination(deferred_error, failed_generation.id) if failed_generation
     end
 
     def stop
@@ -252,8 +259,10 @@ module AutohandSDK
         stdout: stdout,
         stderr: stderr,
         wait_thread: wait_thread,
+        starting: true,
         stopping: false,
-        startup_error: nil
+        startup_error: nil,
+        pending_termination_error: nil
       )
     end
 
@@ -317,7 +326,40 @@ module AutohandSDK
       generation
     end
 
+    def finish_generation_startup(generation)
+      @state_mutex.synchronize do
+        alive = @generation.equal?(generation) &&
+                !generation.stopping &&
+                generation.pending_termination_error.nil? &&
+                generation.wait_thread.alive?
+        generation.starting = false if alive
+        [generation.pending_termination_error, alive]
+      end
+    end
+
+    def resolve_startup_exit_error(generation, deferred_error)
+      startup_err = await_startup_error(generation)
+      return startup_err if startup_err
+      return deferred_error || TransportError.new("CLI stdout closed") if generation.wait_thread.alive?
+
+      generation.stderr_thread&.join(0.2)
+      code = generation.wait_thread.value&.exitstatus
+      TransportError.new("CLI process exited during startup with code #{code}#{format_stderr_tail}")
+    end
+
     def handle_unexpected_termination(generation, error)
+      deferred = @state_mutex.synchronize do
+        if generation.starting
+          if generation.pending_termination_error.nil? || error.is_a?(StartupRPCError)
+            generation.pending_termination_error = error
+          end
+          true
+        else
+          false
+        end
+      end
+      return if deferred
+
       claimed = @lifecycle_mutex.synchronize do
         shutdown_generation(generation, error: error)
       end

@@ -47,6 +47,39 @@ class CLI3ParityTest < SDKTestCase
     assert_equal(17, AutohandSDK::JSON_RPC_ERROR_CODES.length)
   end
 
+  def test_validates_auth_api_modes_client_context_and_search_engine
+    valid_cfg = AutohandSDK::Configuration.new(
+      openai_auth_mode: "chatgpt",
+      xai_auth_mode: "oauth",
+      bedrock_api_mode: "openai-responses",
+      bedrock_auth_mode: "aws-credentials",
+      client_context: "blueprint",
+      search_engine: "parallel"
+    )
+
+    assert_equal("chatgpt", valid_cfg.openai_auth_mode)
+    assert_equal("openai-responses", valid_cfg.bedrock_api_mode)
+    assert_equal("blueprint", valid_cfg.client_context)
+    assert_equal("parallel", valid_cfg.search_engine)
+
+    invalid_cases = [
+      { openai_auth_mode: "bogus" },
+      { xai_auth_mode: "bogus" },
+      { bedrock_api_mode: "bogus" },
+      { bedrock_auth_mode: "bogus" },
+      { client_context: "bogus" },
+      { search_engine: "bogus" }
+    ]
+
+    invalid_cases.each do |opts|
+      assert_raises(AutohandSDK::ConfigurationError) { AutohandSDK::Configuration.new(**opts) }
+    end
+
+    assert_raises(AutohandSDK::ConfigurationError) do
+      AutohandSDK::Configuration.new(provider: "bedrock", bedrock_auth_mode: "bedrock-api-key")
+    end
+  end
+
   def test_cli3_startup_flags_and_run_settings_envelope
     transport = AutohandSDK::Transport.new(
       cli_path: @cli_path,
@@ -181,6 +214,16 @@ class CLI3ParityTest < SDKTestCase
       error_no_probe = assert_raises(AutohandSDK::StartupRPCError) { start_and_probe_state(sdk_no_probe) }
 
       assert_equal(-32_011, error_no_probe.code)
+
+      fast_sh = File.join(dir, "fast-autohand.sh")
+      File.write(fast_sh, <<~SH)
+        #!/bin/sh
+        printf '%s\\n' '{"jsonrpc":"2.0","id":null,"error":{"code":-32011,"message":"Fast shell auth failure","data":{"fast":true}}}'
+        exit 1
+      SH
+      FileUtils.chmod(0o755, fast_sh)
+
+      5.times { assert_fast_shell_startup_error(fast_sh) }
     ensure
       sdk&.close
       sdk_no_probe&.close
@@ -345,6 +388,23 @@ class CLI3ParityTest < SDKTestCase
   def start_and_probe_state(sdk)
     sdk.start
     sdk.get_state
+  end
+
+  def assert_fast_shell_startup_error(fast_sh)
+    fast_sdk = AutohandSDK::Client.new(cli_path: fast_sh, timeout: 2_000)
+    fast_err = assert_raises(AutohandSDK::StartupRPCError) { fast_sdk.start }
+
+    assert_equal(-32_011, fast_err.code)
+    assert_equal({ "fast" => true }, fast_err.data)
+
+    fast_no_probe = AutohandSDK::Client.new(cli_path: fast_sh, startup_check: false, timeout: 2_000)
+    fast_np_err = assert_raises(AutohandSDK::StartupRPCError) { start_and_probe_state(fast_no_probe) }
+
+    assert_equal(-32_011, fast_np_err.code)
+    assert_equal({ "fast" => true }, fast_np_err.data)
+  ensure
+    fast_sdk&.close
+    fast_no_probe&.close
   end
 
   def sample_swarm_snapshot
