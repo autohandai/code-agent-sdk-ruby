@@ -38,7 +38,20 @@ AutohandSDK::Client.new(
 | `timeout` | RPC request timeout in milliseconds. |
 | `extra_args` | Additional CLI args appended at startup. |
 | `env_vars` | Environment variables forwarded to the subprocess. |
-| `auto_commit` | Pass `-c` for automatic commits. |
+| `auto_commit` | Pass `--auto-commit` for automatic commits. |
+| `daemon` / `no_daemon` | Pass `--no-daemon` when `daemon: false` or `no_daemon: true`. |
+| `offline` | Pass `--offline` to disable startup network calls. |
+| `ephemeral` | Pass `--ephemeral` to omit run from session history and auto-memory. |
+| `worktree` | Pass `--worktree`, `--worktree <name>`, or `--no-worktree`. |
+| `client_context` | Pass `--client-context <ctx>` (`chrome` normalizes to `browser`). |
+| `restricted` / `plan` | Pass `--restricted` or `--plan` at startup. |
+| `allowed_tools` / `disallowed_tools` | Pass comma-separated tool patterns. |
+| `max_requests` / `max_duration` | Stop run after request count or wall-time seconds. |
+| `search_engine` / `profile` | Pass `--search-engine` or `--profile`. |
+| `set` / `config_overrides` | Repeatable `--set <key=value>` run-only overrides. |
+| `dream` / `browser` | Pass `--dream on` / `--no-dream` and `--browser` / `--no-browser`. |
+| `sdk_session_reference` / `sdk_resume_last` | Hidden SDK session resolution flags. |
+| `run_settings` / `sdk_settings_version` | Emit `--sdk-settings-version 1` and `AUTOHAND_RUN_SETTINGS`. |
 | `agents_md_enable` | Pass `--agents-md` or `--no-agents-md`. |
 | `agents_md_create` | Create AGENTS.md when missing. |
 | `agents_md_path` | Use an explicit AGENTS.md path. |

@@ -6,6 +6,10 @@ require_relative "errors"
 
 module AutohandSDK
   module JsonOutput
+    FENCED_JSON_RE = /```(?:json)?\s*([\s\S]*?)\s*```/i
+    OPENERS = ["{", "["].freeze
+    CLOSERS = ["}", "]"].freeze
+
     module_function
 
     def instruction(schema_name: nil, schema: nil, output_instructions: nil)
@@ -54,7 +58,7 @@ module AutohandSDK
     end
 
     def parse_fenced_json(text)
-      text.scan(/```(?:json)?\s*([\s\S]*?)\s*```/i).each do |match|
+      text.scan(FENCED_JSON_RE) do |match|
         parsed = try_parse(match.first.to_s.strip)
         return parsed unless parsed.nil?
       end
@@ -62,7 +66,7 @@ module AutohandSDK
     end
 
     def parse_embedded_json(text)
-      json_substrings(text).each do |candidate|
+      each_json_substring(text) do |candidate|
         parsed = try_parse(candidate)
         return parsed unless parsed.nil?
       end
@@ -70,7 +74,12 @@ module AutohandSDK
     end
 
     def json_substrings(text)
-      candidates = []
+      enum_for(:each_json_substring, text).to_a
+    end
+
+    def each_json_substring(text)
+      return enum_for(:each_json_substring, text) unless block_given?
+
       stack = []
       start_index = nil
       in_string = false
@@ -90,10 +99,10 @@ module AutohandSDK
 
         if char == "\""
           in_string = true
-        elsif ["{", "["].include?(char)
+        elsif OPENERS.include?(char)
           start_index = index if stack.empty?
           stack << char
-        elsif ["}", "]"].include?(char) && !stack.empty?
+        elsif CLOSERS.include?(char) && !stack.empty?
           opener = stack.last
           matches = (opener == "{" && char == "}") || (opener == "[" && char == "]")
           unless matches
@@ -104,13 +113,11 @@ module AutohandSDK
 
           stack.pop
           if stack.empty? && start_index
-            candidates << text[start_index..index]
+            yield text[start_index..index]
             start_index = nil
           end
         end
       end
-
-      candidates
     end
 
     def present?(value)

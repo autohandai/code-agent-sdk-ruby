@@ -2,6 +2,8 @@
 
 require_relative "event_queue"
 require_relative "rpc_types"
+require_relative "cli3_types"
+require_relative "cli3_rpc"
 require_relative "transport"
 require_relative "utils"
 require_relative "autoresearch_rpc"
@@ -12,11 +14,12 @@ module AutohandSDK
   # rubocop:disable-next Metrics/ClassLength
   class RPCClient
     include AutoresearchRPC
+    include CLI3RPC
 
     PROMPT_CLEANUP_TIMEOUT = 2.0
 
     class RequestWorker
-      def initialize(&work)
+      def initialize(on_complete: nil, &work)
         @mutex = Mutex.new
         @done = false
         @result = nil
@@ -30,6 +33,7 @@ module AutohandSDK
           @mutex.synchronize { @error = e }
         ensure
           @mutex.synchronize { @done = true }
+          on_complete&.call
         end
       end
 
@@ -58,10 +62,10 @@ module AutohandSDK
     end
 
     class StepDecision < RequestWorker
-      def initialize(event, steps, conditions, &send_decision)
+      def initialize(event, steps, conditions, on_complete: nil, &send_decision)
         @decision_mutex = Mutex.new
         @submitted = false
-        super() do
+        super(on_complete: on_complete) do
           failure = nil
           begin
             context = StopConditionContext.new(steps: steps)
@@ -94,6 +98,7 @@ module AutohandSDK
       browser_handoff_create: "autohand.browserHandoff.create",
       browser_handoff_attach: "autohand.browserHandoff.attach",
       browser_handoff_attach_latest: "autohand.browserHandoff.attachLatest",
+      set_browser_capabilities: "autohand.browserCapabilities.set",
       automode_start: "autohand.automode.start",
       automode_status: "autohand.automode.status",
       automode_pause: "autohand.automode.pause",
@@ -151,6 +156,20 @@ module AutohandSDK
       queue_goal: "autohand.goal.queue",
       start_queued_goal: "autohand.goal.startQueued",
       list_goal_templates: "autohand.goal.listTemplates",
+      swarm_status: "autohand.swarm.status",
+      swarm_start: "autohand.swarm.start",
+      swarm_action: "autohand.swarm.action",
+      swarm_post: "autohand.swarm.post",
+      swarm_diff: "autohand.swarm.diff",
+      swarm_merge: "autohand.swarm.merge",
+      swarm_shutdown: "autohand.swarm.shutdown",
+      dream_status: "autohand.dream.status",
+      dream_now: "autohand.dream.now",
+      dream_review: "autohand.dream.review",
+      dream_keep: "autohand.dream.keep",
+      dream_dismiss: "autohand.dream.dismiss",
+      dream_prune: "autohand.dream.prune",
+      dream_config: "autohand.dream.config",
       start_autoresearch: "autohand.autoresearch.start",
       get_autoresearch_status: "autohand.autoresearch.status",
       stop_autoresearch: "autohand.autoresearch.stop",
@@ -208,9 +227,32 @@ module AutohandSDK
       "autohand.hook.contextOverflow" => ->(params) { HookContextOverflowEvent.from_rpc(params) },
       "autohand.hook.contextWarning" => ->(params) { HookContextWarningEvent.from_rpc(params) },
       "autohand.hook.contextCritical" => ->(params) { HookContextCriticalEvent.from_rpc(params) },
+      "autohand.hook.programStatus" => ->(params) { HookProgramStatusEvent.from_rpc(params) },
+      "autohand.hook.subagentStart" => ->(params) { HookSubagentStartEvent.from_rpc(params) },
+      "autohand.hook.subagentProgress" => ->(params) { HookSubagentProgressEvent.from_rpc(params) },
+      "autohand.hook.subagentMessage" => ->(params) { HookSubagentMessageEvent.from_rpc(params) },
+      "autohand.hook.subagentCancelRequested" => ->(params) { HookSubagentCancelRequestedEvent.from_rpc(params) },
+      "autohand.hook.computerUseStart" => ->(params) { HookComputerUseStartEvent.from_rpc(params) },
+      "autohand.hook.computerUseProgress" => ->(params) { HookComputerUseProgressEvent.from_rpc(params) },
+      "autohand.hook.computerUseError" => ->(params) { HookComputerUseErrorEvent.from_rpc(params) },
+      "autohand.hook.computerUseStop" => ->(params) { HookComputerUseStopEvent.from_rpc(params) },
+      "autohand.hook.reviewStart" => ->(params) { HookReviewStartEvent.from_rpc(params) },
+      "autohand.hook.reviewEnd" => ->(params) { HookReviewEndEvent.from_rpc(params) },
+      "autohand.hook.reviewPaused" => ->(params) { HookReviewPausedEvent.from_rpc(params) },
+      "autohand.hook.reviewFailed" => ->(params) { HookReviewFailedEvent.from_rpc(params) },
+      "autohand.hook.reviewCompleted" => ->(params) { HookReviewCompletedEvent.from_rpc(params) },
+      "autohand.hook.rateLimit" => ->(params) { HookRateLimitEvent.from_rpc(params) },
       "autohand.mcp.invokeRequest" => ->(params) { MCPInvokeRequestEvent.from_rpc(params) },
       "autohand.mcp.toolsChanged" => ->(params) { MCPToolsChangedEvent.from_rpc(params) },
-      "autohand.learn.progress" => ->(params) { LearnProgressEvent.from_rpc(params) }
+      "autohand.learn.progress" => ->(params) { LearnProgressEvent.from_rpc(params) },
+      "autohand.updateAvailable" => ->(params) { UpdateAvailableEvent.from_rpc(params) },
+      "autohand.swarmUpdate" => ->(params) { SwarmUpdateEvent.from_rpc(params) },
+      "autohand.dreamUpdate" => ->(params) { DreamUpdateEvent.from_rpc(params) },
+      "autohand.schedule.triggered" => ->(params) { ScheduleTriggeredEvent.from_rpc(params) },
+      "autohand.skillAttachment" => ->(params) { SkillAttachmentEvent.from_rpc(params) },
+      "autohand.peerUpdate" => ->(params) { PeerUpdateEvent.from_rpc(params) },
+      "autohand.resourceUpdate" => ->(params) { ResourceUpdateEvent.from_rpc(params) },
+      "autohand.ping" => ->(params) { PingEvent.from_rpc(params) }
     }.freeze
 
     CAMEL_TO_SNAKE_KEYS = {
@@ -230,7 +272,19 @@ module AutohandSDK
       "runsLogged" => "runs_logged",
       "statusText" => "status_text",
       "maxIterations" => "max_iterations",
-      "attemptId" => "attempt_id"
+      "attemptId" => "attempt_id",
+      "parentToolId" => "parent_tool_id",
+      "errorType" => "error_type",
+      "currentVersion" => "current_version",
+      "latestVersion" => "latest_version",
+      "releaseUrl" => "release_url",
+      "updateCommand" => "update_command",
+      "scheduleId" => "schedule_id",
+      "parentId" => "parent_id",
+      "runId" => "run_id",
+      "toolCallId" => "tool_call_id",
+      "retryAfterMs" => "retry_after_ms",
+      "httpStatus" => "http_status"
     }.freeze
 
     def initialize(config = nil, transport: nil, **)
@@ -636,7 +690,10 @@ module AutohandSDK
       stderr = @transport.stderr_tail
       detail = stderr.to_s.empty? ? "" : "\nCLI stderr:\n#{stderr}"
       @transport.stop
-      raise TransportError, "CLI startup check failed: #{e.message}#{detail}"
+      message = "CLI startup check failed: #{e.message}#{detail}"
+      raise StartupRPCError.new(message, code: e.code, data: e.data) if e.is_a?(StartupRPCError)
+
+      raise TransportError, message
     end
 
     def request_prompt(params)
@@ -655,7 +712,10 @@ module AutohandSDK
       predicate_error = nil
       deadline = nil
       worker = nil
-      Thread.handle_interrupt(Exception => :never) { worker = RequestWorker.new { request_prompt(params) } }
+      waker = -> { context.queue.wake }
+      Thread.handle_interrupt(Exception => :never) do
+        worker = RequestWorker.new(on_complete: waker) { request_prompt(params) }
+      end
 
       loop do
         if decision&.done?
@@ -668,7 +728,7 @@ module AutohandSDK
         if !decision && !pending_steps.empty?
           event, snapshot = pending_steps.shift
           Thread.handle_interrupt(Exception => :never) do
-            decision = StepDecision.new(event, snapshot, conditions) do |choice|
+            decision = StepDecision.new(event, snapshot, conditions, on_complete: waker) do |choice|
               request("autohand.stepDecision", choice)
             end
           end
@@ -684,7 +744,8 @@ module AutohandSDK
           raise_prompt_rejection(worker.result)
         end
 
-        event = context.queue.pop(timeout: 0.05)
+        wait_timeout = deadline ? [deadline - monotonic_now, 0.0].max : nil
+        event = context.queue.pop(timeout: wait_timeout, wake_on_signal: true)
         if event
           seen_events = true
           terminal_seen = terminal_event?(event)
@@ -770,7 +831,7 @@ module AutohandSDK
     def cleanup_abandoned_prompt(context)
       return unless @transport.running?
 
-      abort_worker = RequestWorker.new { abort }
+      abort_worker = RequestWorker.new(on_complete: -> { context.queue.wake }) { abort }
       deadline = monotonic_now + PROMPT_CLEANUP_TIMEOUT
       terminal_seen = drain_prompt_until_terminal(context, abort_worker, deadline)
       return if terminal_seen && abort_worker.join([deadline - monotonic_now, 0].max)
@@ -787,7 +848,7 @@ module AutohandSDK
         remaining = deadline - monotonic_now
         return false if remaining <= 0
 
-        event = context.queue.pop(timeout: [remaining, 0.05].min)
+        event = context.queue.pop(timeout: remaining, wake_on_signal: true)
         return true if terminal_event?(event)
         return false if context.queue.closed?
         return false if abort_worker.done? && abort_worker.error
@@ -945,9 +1006,13 @@ module AutohandSDK
     end
 
     def notification_to_event(event_type, params)
-      event = params.except("_method")
-      CAMEL_TO_SNAKE_KEYS.each do |camel, snake|
-        event[snake] = event[camel] if event.key?(camel) && !event.key?(snake)
+      event = {}
+      params.each do |key, value|
+        next if key == "_method"
+
+        event[key] = value
+        snake = CAMEL_TO_SNAKE_KEYS[key]
+        event[snake] = value if snake && !params.key?(snake)
       end
       event["type"] = event_type
       case params["_method"]

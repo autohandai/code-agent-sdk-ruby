@@ -8,39 +8,52 @@ module AutohandSDK
       raise ArgumentError, "event queue limit must be positive" unless limit.positive?
 
       @limit = limit
-      @items = []
+      @buffer = Array.new(limit)
+      @head = 0
+      @size = 0
       @mutex = Mutex.new
       @condition = ConditionVariable.new
       @closed = false
       @overflow = overflow
       @error = nil
+      @woken = false
     end
 
     def push(item)
       @mutex.synchronize do
         return if @closed
 
-        if @overflow == :error && @items.length >= @limit
+        if @overflow == :error && @size >= @limit
           @error = TransportError.new("Prompt event queue overflow (limit #{@limit})")
           @closed = true
-          @items.clear
+          clear_unlocked
           @condition.broadcast
           return
         end
 
-        @items << item
-        @items.shift while @items.length > @limit
+        if @size < @limit
+          write_index = (@head + @size) % @limit
+          @buffer[write_index] = item
+          @size += 1
+        else
+          @buffer[@head] = item
+          @head = (@head + 1) % @limit
+        end
         @condition.signal
       end
     end
 
-    def pop(timeout: nil)
+    def pop(timeout: nil, wake_on_signal: false)
       deadline = timeout && (Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout)
 
       @mutex.synchronize do
         raise @error if @error
 
-        while @items.empty? && !@closed
+        while @size.zero? && !@closed
+          if wake_on_signal && @woken
+            @woken = false
+            return nil
+          end
           if deadline
             remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
             return nil if remaining <= 0
@@ -49,11 +62,18 @@ module AutohandSDK
           else
             @condition.wait(@mutex)
           end
+          raise @error if @error
         end
 
-        raise @error if @error
+        @woken = false if wake_on_signal
+        shift_unlocked
+      end
+    end
 
-        @items.shift unless @items.empty?
+    def wake
+      @mutex.synchronize do
+        @woken = true
+        @condition.broadcast
       end
     end
 
@@ -69,19 +89,37 @@ module AutohandSDK
     end
 
     def clear
-      @mutex.synchronize { @items.clear }
+      @mutex.synchronize { clear_unlocked }
     end
 
     def size
-      @mutex.synchronize { @items.size }
+      @mutex.synchronize { @size }
     end
 
     def drain
       @mutex.synchronize do
-        items = @items.dup
-        @items.clear
+        items = Array.new(@size) { |offset| @buffer[(@head + offset) % @limit] }
+        clear_unlocked
         items
       end
+    end
+
+    private
+
+    def shift_unlocked
+      return nil if @size.zero?
+
+      item = @buffer[@head]
+      @buffer[@head] = nil
+      @head = (@head + 1) % @limit
+      @size -= 1
+      item
+    end
+
+    def clear_unlocked
+      @buffer.fill(nil) if @size.positive?
+      @head = 0
+      @size = 0
     end
   end
 end

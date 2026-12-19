@@ -829,13 +829,21 @@ module AutohandSDK
     def method = "autohand.hook.sessionError"
   end
 
+  HOOK_STOP_OUTCOMES = %w[completed failed interrupted needs_review].freeze
+  HOOK_SUBAGENT_STOP_REASONS = %w[iteration_limit].freeze
+
   HookStopEvent = Data.define(
     :tokens_used,
     :tokens_usage_status,
     :tool_calls_count,
     :duration,
-    :timestamp
+    :timestamp,
+    :outcome
   ) do
+    def initialize(tokens_used:, tokens_usage_status:, tool_calls_count:, duration:, timestamp:, outcome: nil)
+      super
+    end
+
     def self.from_rpc(value)
       object = RPCValidation.object(value, "stop hook event")
       usage_status = object["tokensUsageStatus"]
@@ -844,12 +852,15 @@ module AutohandSDK
                                 else
                                   RPCValidation.enum(usage_status, TOKEN_USAGE_STATUSES, "tokensUsageStatus")
                                 end
+      raw_outcome = object["outcome"]
+      normalized_outcome = raw_outcome.nil? ? nil : RPCValidation.enum(raw_outcome, HOOK_STOP_OUTCOMES, "outcome")
       new(
         tokens_used: RPCValidation.integer(object.fetch("tokensUsed"), "tokensUsed"),
         tokens_usage_status: normalized_usage_status,
         tool_calls_count: RPCValidation.integer(object.fetch("toolCallsCount"), "toolCallsCount"),
         duration: RPCValidation.finite_number(object.fetch("duration"), "duration"),
-        timestamp: RPCValidation.string(object.fetch("timestamp"), "timestamp")
+        timestamp: RPCValidation.string(object.fetch("timestamp"), "timestamp"),
+        outcome: normalized_outcome
       )
     end
 
@@ -895,10 +906,26 @@ module AutohandSDK
     :success,
     :duration,
     :error,
-    :timestamp
+    :timestamp,
+    :status,
+    :reason
   ) do
+    # rubocop:disable-next Metrics/ParameterLists
+    def initialize(
+      subagent_id:, subagent_name:, subagent_type:, success:, duration:,
+      error:, timestamp:, status: nil, reason: nil
+    )
+      super
+    end
+
     def self.from_rpc(value)
       object = RPCValidation.object(value, "subagent-stop hook event")
+      raw_reason = object["reason"]
+      normalized_reason = if raw_reason.nil?
+                            nil
+                          else
+                            RPCValidation.enum(raw_reason, HOOK_SUBAGENT_STOP_REASONS, "reason")
+                          end
       new(
         subagent_id: RPCValidation.string(object.fetch("subagentId"), "subagentId"),
         subagent_name: RPCValidation.string(object.fetch("subagentName"), "subagentName"),
@@ -906,7 +933,9 @@ module AutohandSDK
         success: RPCValidation.boolean(object.fetch("success"), "success"),
         duration: RPCValidation.finite_number(object.fetch("duration"), "duration"),
         error: RPCValidation.optional_string(object["error"], "error"),
-        timestamp: RPCValidation.string(object.fetch("timestamp"), "timestamp")
+        timestamp: RPCValidation.string(object.fetch("timestamp"), "timestamp"),
+        status: RPCValidation.optional_string(object["status"], "status"),
+        reason: normalized_reason
       )
     end
 

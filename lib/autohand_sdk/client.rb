@@ -3,6 +3,7 @@
 require_relative "configuration"
 require_relative "discovery_types"
 require_relative "rpc_types"
+require_relative "cli3_rpc"
 require_relative "rpc_client"
 require_relative "utils"
 
@@ -10,6 +11,8 @@ module AutohandSDK
   # The public client intentionally keeps lifecycle and CLI capability methods together.
   # rubocop:disable-next Metrics/ClassLength
   class Client
+    include CLI3ClientMethods
+
     PERMISSION_SCOPE_DECISIONS = {
       allow: {
         once: "allow_once",

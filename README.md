@@ -21,7 +21,7 @@ The gem:
 - Starts the Autohand Code CLI as a subprocess in JSON-RPC mode.
 - Streams agent lifecycle, message, tool, permission, and file-change events.
 - Provides `AutohandSDK::Client` for low-level control and `AutohandSDK::Agent` / `Run` for application code.
-- Exposes slash commands, persistent goals, and the replayable autoresearch ledger through exact JSON-RPC methods.
+- Exposes slash commands, persistent goals, multi-agent swarm orchestration, dream reflection, and the replayable autoresearch ledger through exact JSON-RPC methods.
 - Returns immutable typed values for skill-registry and MCP discovery APIs.
 - Supports [resumable step control](docs/step-control.md) with host predicates and persisted tool results.
 - Keeps Rails optional through a Railtie that only loads when Rails is present.
@@ -32,11 +32,13 @@ The gem:
 The Agent SDK is available in multiple beta language packages. Use the same CLI-backed SDK model from another programming language:
 
 - [TypeScript](https://github.com/autohandai/code-agent-sdk-typescript) - `Agent`, `Run`, streaming, and JSON helpers for Node and Bun hosts.
-- [Go](https://github.com/autohandai/code-agent-sdk-go) - idiomatic Go package with `context.Context`, typed events, and channel-based streaming.
 - [Python](https://github.com/autohandai/code-agent-sdk-python) - async Python package with `async for` event streams and typed Pydantic models.
 - [Java](https://github.com/autohandai/code-agent-sdk-java) - Java 21 records, sealed events, and virtual-thread-ready APIs.
+- [Kotlin](https://github.com/autohandai/code-agent-sdk-kotlin) - coroutine-native Kotlin package with `Flow` event streams, DSL builders, and sealed events.
+- [Go](https://github.com/autohandai/code-agent-sdk-go) - idiomatic Go package with `context.Context`, typed events, and channel-based streaming.
 - [Swift](https://github.com/autohandai/code-agent-sdk-swift) - SwiftPM package with `Agent`, `Runner`, async streams, tools, hooks, and permissions.
 - [Rust](https://github.com/autohandai/code-agent-sdk-rust) - async Rust crate with Tokio, typed events, and stream-based runs.
+- [Zig](https://github.com/autohandai/code-agent-sdk-zig) - zero-dependency Zig package with explicit allocators, tagged union events, and streaming runs.
 - [C++](https://github.com/autohandai/code-agent-sdk-cpp) - modern C++20 package with CMake targets and typed event callbacks.
 - [C#](https://github.com/autohandai/code-agent-sdk-csharp) - .NET package with `IAsyncEnumerable`, `CancellationToken`, and `System.Text.Json`.
 - [Ruby](https://github.com/autohandai/code-agent-sdk-ruby) - this gem, with Ruby enumerators, block APIs, Rails-friendly configuration, and JSON helpers.
@@ -188,7 +190,7 @@ Prompt acknowledgements are not completion responses: the enumerator remains
 open through `agent_end`. Closing it early aborts and drains that prompt before a
 later prompt can start; event queues are bounded to the newest 1,024 events.
 
-All 16 `autohand.hook.*` notifications have typed Ruby events. Unknown
+All `autohand.hook.*` and top-level CLI-3 notifications have typed Ruby events. Unknown
 notifications and malformed known hooks become `UnknownNotificationEvent`
 values whose `params` preserve the original JSON top-level shape, including an
 array, `nil`, or scalar. See [Event Streaming](docs/event-streaming.md#typed-hook-notifications)

@@ -2,12 +2,21 @@
 
 module AutohandSDK
   module Utils
+    SIMPLE_SYMBOL_KEY_RE = /\A[a-z0-9_]+\z/
+    ACRONYM_BOUNDARY_RE = /([A-Z]+)([A-Z][a-z])/
+    CAMEL_BOUNDARY_RE = /([a-z\d])([A-Z])/
+    WHITESPACE_RE = /\s/
+
     module_function
 
     def normalize_key(key)
-      key.to_s
-         .gsub(/([A-Z]+)([A-Z][a-z])/, "\\1_\\2")
-         .gsub(/([a-z\d])([A-Z])/, "\\1_\\2")
+      return key if key.is_a?(Symbol) && SIMPLE_SYMBOL_KEY_RE.match?(key.name)
+
+      str = key.to_s
+      return str.to_sym if SIMPLE_SYMBOL_KEY_RE.match?(str)
+
+      str.gsub(ACRONYM_BOUNDARY_RE, "\\1_\\2")
+         .gsub(CAMEL_BOUNDARY_RE, "\\1_\\2")
          .tr("-", "_")
          .downcase
          .to_sym
@@ -52,7 +61,7 @@ module AutohandSDK
 
     def format_slash_command(command, args = nil)
       normalized = command.to_s.strip
-      unless normalized.start_with?("/") && !normalized.match?(/\s/)
+      unless normalized.start_with?("/") && !WHITESPACE_RE.match?(normalized)
         raise ArgumentError, "invalid slash command: #{command}"
       end
 

@@ -16,6 +16,12 @@ module AutohandSDK
   class Transport
     PROCESS_STOP_TIMEOUT = 1.0
     READER_JOIN_TIMEOUT = 0.5
+    READ_CHUNK_BYTES = 65_536
+    COMPACT_THRESHOLD_BYTES = 65_536
+    STDERR_LINE_LIMIT = 50
+    MD_EXT_RE = /\.md\z/i
+    PATH_SEP_RE = %r{[/\\]}
+    BUNDLER_SCRUB_KEYS = %w[RUBYOPT RUBYLIB GEM_HOME GEM_PATH].freeze
 
     class Waiter
       def initialize
@@ -73,6 +79,7 @@ module AutohandSDK
       :stdout_thread,
       :stderr_thread,
       :stopping,
+      :startup_error,
       keyword_init: true
     )
 
@@ -85,17 +92,17 @@ module AutohandSDK
       @termination_callbacks = []
       @callbacks_mutex = Mutex.new
       @stderr_lines = []
-      @stderr_tail = ""
       @stderr_mutex = Mutex.new
       @state_mutex = Mutex.new
       @lifecycle_mutex = Mutex.new
       @write_mutex = Mutex.new
       @generation_sequence = 0
       @generation = nil
+      @last_startup_error = nil
     end
 
     def stderr_tail
-      @stderr_mutex.synchronize { @stderr_tail.dup }
+      @stderr_mutex.synchronize { @stderr_lines.join("\n") }
     end
 
     def generation_id
@@ -117,7 +124,7 @@ module AutohandSDK
 
         unless generation_running?(generation)
           code = generation.wait_thread.value&.exitstatus
-          error = TransportError.new(
+          error = generation.startup_error || TransportError.new(
             "CLI process exited during startup with code #{code}#{format_stderr_tail}"
           )
           shutdown_generation(generation, error: error)
@@ -130,6 +137,7 @@ module AutohandSDK
 
     def stop
       @lifecycle_mutex.synchronize do
+        @state_mutex.synchronize { @last_startup_error = nil }
         generation = current_generation
         return self unless generation
 
@@ -144,7 +152,12 @@ module AutohandSDK
 
     def request(method, params = {})
       generation = current_running_generation
-      raise TransportNotStartedError, "Transport not started" unless generation
+      unless generation
+        startup_err = await_startup_error(current_generation)
+        raise startup_err if startup_err
+
+        raise TransportNotStartedError, "Transport not started"
+      end
 
       request_id = next_request_id
       waiter = Waiter.new
@@ -160,6 +173,9 @@ module AutohandSDK
       begin
         @write_mutex.synchronize do
           unless generation_current_and_running?(generation)
+            startup_err = await_startup_error(generation)
+            raise startup_err if startup_err
+
             raise TransportNotStartedError, "Transport generation is no longer running"
           end
 
@@ -168,6 +184,9 @@ module AutohandSDK
         end
       rescue IOError, Errno::EPIPE => e
         remove_waiter(request_id)
+        startup_err = await_startup_error(generation)
+        raise startup_err if startup_err
+
         raise TransportError,
               "Failed to write RPC request #{method} to CLI stdin#{format_stderr_tail}: #{e.message}"
       end
@@ -224,10 +243,8 @@ module AutohandSDK
         unsetenv_others: true
       )
       stdin.sync = true
-      @stderr_mutex.synchronize do
-        @stderr_lines = []
-        @stderr_tail = ""
-      end
+      @stderr_mutex.synchronize { @stderr_lines.clear }
+      @state_mutex.synchronize { @last_startup_error = nil }
 
       Generation.new(
         id: next_generation_id,
@@ -235,7 +252,8 @@ module AutohandSDK
         stdout: stdout,
         stderr: stderr,
         wait_thread: wait_thread,
-        stopping: false
+        stopping: false,
+        startup_error: nil
       )
     end
 
@@ -335,49 +353,70 @@ module AutohandSDK
     def build_args
       args = [cli_binary, "--mode", "rpc"]
       append_current_runtime_options(args)
+      append_cli3_runtime_options(args)
       append_flag(args, "--unrestricted", @config.unrestricted)
+      append_flag(args, "--restricted", @config.restricted)
+      append_flag(args, "--plan", @config.plan)
       append_flag(args, "--auto-mode", @config.auto_mode)
       append_flag(args, "--auto-skill", @config.auto_skill)
       append_context_compact(args)
+      append_session_options(args)
+      append_value(args, "--max-tokens", @config.max_tokens)
+      append_value(args, "--compression-threshold", @config.compression_threshold)
+      append_value(args, "--summarization-threshold", @config.summarization_threshold)
+      append_skill_and_permission_options(args)
+      append_limit_and_prompt_options(args)
+      @config.add_dir.each { |directory| append_value(args, "--add-dir", directory) }
+      args.concat(@config.extra_args)
+      args
+    end
+
+    def append_session_options(args)
       append_flag(args, "--persist-session", @config.persist_session)
       append_value(args, "--session-id", @config.session_id)
       append_flag(args, "--resume", @config.resume)
       append_flag(args, "--continue", @config.continue_session)
+      append_value(args, "--sdk-session-reference", @config.sdk_session_reference)
+      append_flag(args, "--sdk-resume-last", @config.sdk_resume_last)
       append_value(args, "--session-path", @config.session_path)
       append_value(args, "--auto-save-interval", @config.auto_save_interval)
-      append_value(args, "--max-tokens", @config.max_tokens)
-      append_value(args, "--compression-threshold", @config.compression_threshold)
-      append_value(args, "--summarization-threshold", @config.summarization_threshold)
+    end
+
+    def append_skill_and_permission_options(args)
       append_value(args, "--skills", @config.skills.join(",")) unless @config.skills.empty?
       append_value(args, "--skill-sources", normalized_skill_sources.join(",")) unless normalized_skill_sources.empty?
       append_flag(args, "--install-missing-skills", @config.install_missing_skills)
       append_value(args, "--permission-mode", @config.permission_mode) if startup_permission_mode?
       unless @config.permission_allow_list.empty?
-        append_value(args, "--permission-allow-list",
-                     @config.permission_allow_list.join(","))
+        append_value(args, "--permission-allow-list", @config.permission_allow_list.join(","))
       end
       unless @config.permission_deny_list.empty?
-        append_value(args, "--permission-deny-list",
-                     @config.permission_deny_list.join(","))
+        append_value(args, "--permission-deny-list", @config.permission_deny_list.join(","))
       end
+      append_value(args, "--allowed-tools", @config.allowed_tools.join(",")) unless @config.allowed_tools.empty?
+      return if @config.disallowed_tools.empty?
+
+      append_value(args, "--disallowed-tools", @config.disallowed_tools.join(","))
+    end
+
+    def append_limit_and_prompt_options(args)
       append_value(args, "--max-iterations", @config.max_iterations)
       append_value(args, "--max-runtime", @config.max_runtime)
       append_value(args, "--max-cost", @config.max_cost)
+      append_value(args, "--max-requests", @config.max_requests)
+      append_value(args, "--max-duration", @config.max_duration)
       append_value(args, "--sys-prompt", @config.sys_prompt)
       append_value(args, "--append-sys-prompt", @config.append_sys_prompt)
       append_value(args, "--model", @config.model)
       append_value(args, "--temperature", @config.temperature)
       append_value(args, "--yolo", @config.yolo)
       append_value(args, "--yolo-timeout", @config.yolo_timeout)
-      @config.add_dir.each { |directory| append_value(args, "--add-dir", directory) }
-      args.concat(@config.extra_args)
-      args
     end
 
     def append_current_runtime_options(args)
       append_flag(args, "--bare", @config.bare)
       args << "--no-idle-logout" if @config.idle_logout == false
-      append_flag(args, "-c", @config.auto_commit)
+      append_flag(args, "--auto-commit", @config.auto_commit)
       append_flag(args, "--agents-md-create", @config.agents_md_create)
       append_flag(args, "--agents-md-auto-update", @config.agents_md_auto_update)
       args << "--agents-md" if @config.agents_md_enable == true
@@ -392,6 +431,55 @@ module AutohandSDK
       append_value(args, "--plugin-dir", @config.plugin_dir)
     end
 
+    def append_cli3_runtime_options(args)
+      args << "--no-daemon" if @config.no_daemon || @config.daemon == false
+      append_flag(args, "--offline", @config.offline)
+      append_flag(args, "--ephemeral", @config.ephemeral)
+      append_worktree_option(args)
+      if @config.client_context && !@config.client_context.empty?
+        ctx = @config.client_context == "chrome" ? "browser" : @config.client_context
+        append_value(args, "--client-context", ctx)
+      end
+      append_dream_and_browser_options(args)
+      append_value(args, "--search-engine", @config.search_engine) if present_string?(@config.search_engine)
+      append_value(args, "--profile", @config.profile) if present_string?(@config.profile)
+      merged_overrides.each { |entry| append_value(args, "--set", entry) }
+      return unless sdk_settings_envelope_needed?
+
+      append_value(args, "--sdk-settings-version", @config.sdk_settings_version || 1)
+    end
+
+    def append_dream_and_browser_options(args)
+      args << "--dream" << "on" if @config.dream == true
+      args << "--no-dream" if @config.dream == false
+      args << "--browser" if @config.browser == true
+      args << "--no-browser" if @config.browser == false
+    end
+
+    def sdk_settings_envelope_needed?
+      !(@config.sdk_settings_version.nil? && effective_run_settings.nil? &&
+        !@config.env_vars.key?("AUTOHAND_RUN_SETTINGS"))
+    end
+
+    def append_worktree_option(args)
+      case @config.worktree
+      when true
+        args << "--worktree"
+      when false
+        args << "--no-worktree"
+      when String
+        append_value(args, "--worktree", @config.worktree) unless @config.worktree.empty?
+      end
+    end
+
+    def merged_overrides
+      (@config.set + @config.config_overrides).map(&:to_s).reject(&:empty?).uniq
+    end
+
+    def present_string?(value)
+      !value.nil? && !value.to_s.empty?
+    end
+
     def build_environment
       env = clean_subprocess_environment.merge("AUTOHAND_STREAM_TOOL_OUTPUT" => "1")
       if @config.provider == "autohandai"
@@ -400,8 +488,74 @@ module AutohandSDK
         env["AUTOHAND_AI_BASE_URL"] = @config.base_url if @config.base_url
       end
       env.merge!(@config.env_vars)
+      envelope = effective_run_settings
+      env["AUTOHAND_RUN_SETTINGS"] = JSON.generate(envelope) if envelope
       env["AUTOHAND_PROVIDER"] = @config.provider if @config.provider
       env
+    end
+
+    def effective_run_settings
+      base = @config.run_settings.is_a?(Hash) ? @config.run_settings.transform_keys(&:to_s) : {}
+      provider = @config.provider
+      return base.empty? ? nil : base unless provider
+
+      section = build_provider_run_section(provider)
+      return base.empty? ? nil : base if section.empty?
+
+      section["model"] ||= @config.model if @config.model
+      merge_provider_section(base, provider, section)
+    end
+
+    def build_provider_run_section(provider)
+      section = {}
+      populate_non_autohandai_credentials(section, provider) unless provider == "autohandai"
+      section["reasoningEffort"] = @config.reasoning_effort if @config.reasoning_effort
+      populate_provider_auth_modes(section, provider)
+      section
+    end
+
+    def populate_non_autohandai_credentials(section, provider)
+      if @config.api_key
+        key_name = provider == "vertexai" ? "authToken" : "apiKey"
+        section[key_name] = @config.api_key
+        section["authMode"] = "api-key" if %w[openai xai].include?(provider)
+        section["authMethod"] = "api-key" if provider == "azure"
+        section["authMode"] = "bedrock-api-key" if provider == "bedrock"
+      end
+      return unless @config.base_url
+
+      url_key = %w[vertexai bedrock].include?(provider) ? "endpoint" : "baseUrl"
+      section[url_key] = @config.base_url
+    end
+
+    def populate_provider_auth_modes(section, provider)
+      case provider
+      when "openai"
+        section["authMode"] = @config.openai_auth_mode if @config.openai_auth_mode
+      when "xai"
+        section["authMode"] = @config.xai_auth_mode if @config.xai_auth_mode
+      when "bedrock"
+        section["apiMode"] = @config.bedrock_api_mode if @config.bedrock_api_mode
+        section["authMode"] = @config.bedrock_auth_mode if @config.bedrock_auth_mode
+      end
+    end
+
+    def merge_provider_section(base, provider, section)
+      result = base.dup
+      if provider.start_with?("custom:")
+        id = provider.delete_prefix("custom:")
+        custom = (result["customProviders"] || {}).transform_keys(&:to_s)
+        custom[id] = (custom[id] || {}).transform_keys(&:to_s).merge(section)
+        result["customProviders"] = custom
+      elsif provider.start_with?("extension:")
+        ext = (result["extensionProviders"] || {}).transform_keys(&:to_s)
+        ext[provider] = (ext[provider] || {}).transform_keys(&:to_s).merge(section)
+        result["extensionProviders"] = ext
+      else
+        existing = result[provider].is_a?(Hash) ? result[provider].transform_keys(&:to_s) : {}
+        result[provider] = existing.merge(section)
+      end
+      result
     end
 
     def clean_subprocess_environment
@@ -412,7 +566,7 @@ module AutohandSDK
                  end
 
       base_env.reject do |key, _value|
-        key.start_with?("BUNDLE_") || %w[RUBYOPT RUBYLIB GEM_HOME GEM_PATH].include?(key)
+        key.start_with?("BUNDLE_") || BUNDLER_SCRUB_KEYS.include?(key)
       end
     end
 
@@ -473,22 +627,60 @@ module AutohandSDK
 
     def skill_file_reference?(skill)
       value = skill.to_s
-      value.include?("/") || value.include?("\\") || value.match?(/\.md\z/i)
+      value.include?("/") || value.include?("\\") || MD_EXT_RE.match?(value)
     end
 
     def skill_name_for_path(path)
-      parts = path.split(%r{[/\\]}).reject { |part| part.empty? || part == "." || part == ".." }
+      parts = path.split(PATH_SEP_RE).reject { |part| part.empty? || part == "." || part == ".." }
       name = parts.last || "custom-skill"
       name = parts[-2] if name.casecmp("SKILL.md").zero? && parts.length > 1
-      name.sub(/\.md\z/i, "")
+      name.sub(MD_EXT_RE, "")
     end
 
+    # Cursor-compacted binary chunk reader: zero O(N^2) string shifts on large NDJSON streams.
     def read_stdout(generation)
       error = nil
-      generation.stdout.each_line do |line|
-        break if generation.stopping
+      buffer = "".b
+      read_offset = 0
+      chunk = "".b
 
-        handle_stdout_line(line)
+      until generation.stopping
+        begin
+          generation.stdout.readpartial(READ_CHUNK_BYTES, chunk)
+        rescue EOFError
+          if read_offset < buffer.bytesize
+            tail = buffer.byteslice(read_offset, buffer.bytesize - read_offset)
+            handle_stdout_line(tail, generation)
+          end
+          break
+        end
+
+        buffer << chunk
+        until generation.stopping
+          newline_index = buffer.byteindex("\n", read_offset)
+          break unless newline_index
+
+          line_end = if newline_index > read_offset && buffer.getbyte(newline_index - 1) == 13
+                       newline_index - 1
+                     else
+                       newline_index
+                     end
+          if line_end > read_offset
+            frame = buffer.byteslice(read_offset, line_end - read_offset)
+            handle_stdout_line(frame, generation)
+          end
+          read_offset = newline_index + 1
+        end
+
+        next unless read_offset.positive? &&
+                    (read_offset >= COMPACT_THRESHOLD_BYTES || read_offset * 2 >= buffer.bytesize)
+
+        if read_offset == buffer.bytesize
+          buffer.clear
+        else
+          buffer.bytesplice(0, read_offset, "".b)
+        end
+        read_offset = 0
       end
     rescue IOError
       error = TransportError.new("CLI stdout closed")
@@ -498,24 +690,29 @@ module AutohandSDK
       unless generation.stopping
         handle_unexpected_termination(
           generation,
-          error || TransportError.new("CLI stdout closed")
+          generation.startup_error || error || TransportError.new("CLI stdout closed")
         )
       end
     end
 
-    def handle_stdout_line(line)
-      message = JSON.parse(line)
+    def handle_stdout_line(line, generation = current_generation)
+      encoded = line.encoding == Encoding::UTF_8 ? line : line.dup.force_encoding(Encoding::UTF_8)
+      message = JSON.parse(encoded)
       if message.is_a?(Array)
-        message.each { |item| handle_rpc_message(item) if item.is_a?(Hash) }
+        message.each { |item| handle_rpc_message(item, generation) if item.is_a?(Hash) }
       elsif message.is_a?(Hash)
-        handle_rpc_message(message)
+        handle_rpc_message(message, generation)
       end
-    rescue JSON::ParserError
+    rescue JSON::ParserError, EncodingError
       @config.logger.debug("Ignoring non-JSON RPC stdout line: #{line.inspect}") if @config.debug
     end
 
-    def handle_rpc_message(message)
+    def handle_rpc_message(message, generation = current_generation)
       if message.key?("id")
+        if message["id"].nil? && message["error"].is_a?(Hash)
+          handle_null_id_error(message["error"], generation)
+          return
+        end
         waiter_for(message["id"])&.resolve(message)
         return
       end
@@ -528,6 +725,31 @@ module AutohandSDK
       params.instance_variable_set(:@autohand_raw_params, raw_params)
       params["_method"] = method
       callbacks_for(method).each { |callback| safely_call_notification(callback, params) }
+    end
+
+    def handle_null_id_error(err, generation)
+      code = err["code"].is_a?(Integer) ? err["code"] : nil
+      startup_err = StartupRPCError.new(
+        (err["message"] || "CLI startup failed").to_s,
+        code: code,
+        data: err["data"]
+      )
+      @state_mutex.synchronize { @last_startup_error = startup_err }
+      if generation
+        generation.startup_error = startup_err
+        handle_unexpected_termination(generation, startup_err)
+      else
+        fail_pending_requests(startup_err)
+      end
+    end
+
+    def await_startup_error(generation)
+      err = generation&.startup_error || @state_mutex.synchronize { @last_startup_error }
+      return err if err
+
+      reader = generation&.stdout_thread
+      reader.join(0.2) if reader && !reader.equal?(Thread.current)
+      generation&.startup_error || @state_mutex.synchronize { @last_startup_error }
     end
 
     def waiter_for(request_id)
@@ -547,16 +769,15 @@ module AutohandSDK
     end
 
     def read_stderr(generation)
-      generation.stderr.each_line do |line|
+      generation.stderr.each_line(chomp: true) do |raw_line|
         break if generation.stopping
 
-        text = line.to_s.strip
+        text = raw_line.strip
         next if text.empty?
 
         @stderr_mutex.synchronize do
           @stderr_lines << text
-          @stderr_lines = @stderr_lines.last(50)
-          @stderr_tail = @stderr_lines.join("\n")
+          @stderr_lines.shift if @stderr_lines.length > STDERR_LINE_LIMIT
         end
         @config.logger.debug("[CLI stderr] #{text}") if @config.debug
       end

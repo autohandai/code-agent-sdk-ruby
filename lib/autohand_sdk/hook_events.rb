@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 module AutohandSDK
+  # rubocop:disable-next Metrics/ModuleLength
   module HookEvents
     SESSION_START = "session-start"
     SESSION_END = "session-end"
@@ -11,10 +12,21 @@ module AutohandSDK
     FILE_MODIFIED = "file-modified"
     STOP = "stop"
     POST_RESPONSE = "post-response"
+    SUBAGENT_START = "subagent-start"
+    SUBAGENT_PROGRESS = "subagent-progress"
+    SUBAGENT_MESSAGE = "subagent-message"
+    SUBAGENT_CANCEL_REQUESTED = "subagent-cancel-requested"
     SUBAGENT_STOP = "subagent-stop"
+    PROGRAM_STATUS = "program-status"
     PERMISSION_REQUEST = "permission-request"
     NOTIFICATION = "notification"
     SESSION_ERROR = "session-error"
+    RATE_LIMIT = "rate-limit"
+
+    COMPUTER_USE_START = "computer-use:start"
+    COMPUTER_USE_PROGRESS = "computer-use:progress"
+    COMPUTER_USE_ERROR = "computer-use:error"
+    COMPUTER_USE_STOP = "computer-use:stop"
 
     AUTOMODE_START = "automode:start"
     AUTOMODE_ITERATION = "automode:iteration"
@@ -69,10 +81,20 @@ module AutohandSDK
       FILE_MODIFIED,
       STOP,
       POST_RESPONSE,
+      SUBAGENT_START,
+      SUBAGENT_PROGRESS,
+      SUBAGENT_MESSAGE,
+      SUBAGENT_CANCEL_REQUESTED,
       SUBAGENT_STOP,
+      PROGRAM_STATUS,
       PERMISSION_REQUEST,
       NOTIFICATION,
       SESSION_ERROR,
+      RATE_LIMIT,
+      COMPUTER_USE_START,
+      COMPUTER_USE_PROGRESS,
+      COMPUTER_USE_ERROR,
+      COMPUTER_USE_STOP,
       AUTOMODE_START,
       AUTOMODE_ITERATION,
       AUTOMODE_CHECKPOINT,
